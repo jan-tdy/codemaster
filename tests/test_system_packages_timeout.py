@@ -17,9 +17,9 @@ def test_all_system_package_mutations_wait_without_timeout():
     )
 
     for backend, action, package_id in operations:
-        with patch.object(packages.shutil, "which", return_value="/usr/bin/pkexec"), \\
-                patch.object(packages, "_run") as run:
-            getattr(backend, action)(package_id)
+        with patch.object(packages.shutil, "which", return_value="/usr/bin/pkexec"):
+            with patch.object(packages, "_run") as run:
+                getattr(backend, action)(package_id)
 
         mutation_call = run.call_args
         assert mutation_call is not None
