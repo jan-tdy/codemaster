@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest
 import requests
 
 # Offscreen before any Qt import — several tests below build real widgets
@@ -1020,6 +1021,40 @@ class _FakeGetSession:
         if self._exc:
             raise self._exc
         return self._response
+
+
+@pytest.mark.parametrize("stage", ["metadata", "listing", "entry", "repo_info"])
+@pytest.mark.parametrize("status", [None, 403, 503, 404])
+def test_catalog_fetch_errors_do_not_publish_partial_results(monkeypatch, stage, status):
+    loader = CatalogLoader("jan-tdy", "main", "")
+    repos = [("example", "main", False, "today")] if stage == "metadata" else []
+    monkeypatch.setattr(loader, "_list_repos", lambda: repos)
+    if stage in ("entry", "repo_info"):
+        monkeypatch.setattr(loader, "_list_community_files",
+                            lambda: [{"download_url": "entry.json"}])
+
+    def get(url, **kwargs):
+        if stage == "repo_info" and url == "entry.json":
+            return _FakeFetchResponse(200, payload={
+                "publisher": "other", "repo": "example", "apps": [{"id": "app"}]})
+        if status is None:
+            raise requests.Timeout("offline")
+        return _FakeFetchResponse(status, headers={"X-RateLimit-Remaining": "0"})
+
+    monkeypatch.setattr(loader.session, "get", get)
+    loaded, failed = [], []
+    loader.loaded.connect(loaded.append)
+    loader.failed.connect(failed.append)
+    loader.run()
+
+    if status == 404:
+        assert loaded == [[]]
+        assert not failed
+    else:
+        assert loaded == []
+        assert len(failed) == 1
+        if status == 403:
+            assert "rate limit" in failed[0]
 
 
 def test_fetch_release_returns_none_on_definitive_404():
