@@ -260,10 +260,7 @@ class AptBackend:
 
     @staticmethod
     def search(query):
-        try:
-            out = _run(["apt-cache", "search", query])
-        except RuntimeError:
-            return []
+        out = _run(["apt-cache", "search", query])
         results = []
         for line in out.splitlines():
             if " - " not in line:
@@ -392,10 +389,7 @@ class SnapBackend:
 
     @staticmethod
     def search(query):
-        try:
-            out = _run(["snap", "find", query])
-        except RuntimeError:
-            return []
+        out = _run(["snap", "find", query])
         results = []
         for row in _parse_table(out):
             if not row.get("Name"):
@@ -474,11 +468,8 @@ class FlatpakBackend:
         """Add the Flathub remote (per-user, no root) if it isn't already
         configured — without it, search/install have nothing to look in.
         ``--if-not-exists`` makes this safe to call every time."""
-        try:
-            _run(["flatpak", "remote-add", "--user", "--if-not-exists",
-                  "flathub", FLATHUB_REMOTE_URL])
-        except RuntimeError:
-            pass  # best-effort: search/install will just come back empty
+        _run(["flatpak", "remote-add", "--user", "--if-not-exists",
+              "flathub", FLATHUB_REMOTE_URL])
 
     EXPORT_DESKTOP_DIRS = [
         Path.home() / ".local/share/flatpak/exports/share/applications",
@@ -522,10 +513,7 @@ class FlatpakBackend:
     @staticmethod
     def search(query):
         FlatpakBackend.ensure_flathub_remote()
-        try:
-            out = _run(["flatpak", "search", query])
-        except RuntimeError:
-            return []
+        out = _run(["flatpak", "search", query])
         results = []
         for row in _parse_table(out):
             app_id = row.get("Application ID", "")
