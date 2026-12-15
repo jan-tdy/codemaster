@@ -301,7 +301,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to install apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "install", "-y", pkg])
+        _run([pkexec, "apt-get", "install", "-y", pkg], timeout=None)
 
     @staticmethod
     def update(pkg):
@@ -309,7 +309,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to update apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "install", "-y", "--only-upgrade", pkg])
+        _run([pkexec, "apt-get", "install", "-y", "--only-upgrade", pkg], timeout=None)
 
     @staticmethod
     def remove(pkg):
@@ -317,7 +317,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to remove apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "remove", "-y", pkg])
+        _run([pkexec, "apt-get", "remove", "-y", pkg], timeout=None)
 
     @staticmethod
     def launch(pkg):
@@ -427,7 +427,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to install snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "install", name])
+        _run([pkexec, "snap", "install", name], timeout=None)
 
     @staticmethod
     def update(name):
@@ -435,7 +435,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to refresh snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "refresh", name])
+        _run([pkexec, "snap", "refresh", name], timeout=None)
 
     @staticmethod
     def remove(name):
@@ -443,7 +443,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to remove snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "remove", name])
+        _run([pkexec, "snap", "remove", name], timeout=None)
 
     @staticmethod
     def launch(name):
@@ -553,15 +553,15 @@ class FlatpakBackend:
     @staticmethod
     def install(app_id):
         FlatpakBackend.ensure_flathub_remote()
-        _run(["flatpak", "install", "--user", "-y", "flathub", app_id])
+        _run(["flatpak", "install", "--user", "-y", "flathub", app_id], timeout=None)
 
     @staticmethod
     def update(app_id):
-        _run(["flatpak", "update", "--user", "-y", app_id])
+        _run(["flatpak", "update", "--user", "-y", app_id], timeout=None)
 
     @staticmethod
     def remove(app_id):
-        _run(["flatpak", "uninstall", "--user", "-y", app_id])
+        _run(["flatpak", "uninstall", "--user", "-y", app_id], timeout=None)
 
     @staticmethod
     def launch(app_id):
