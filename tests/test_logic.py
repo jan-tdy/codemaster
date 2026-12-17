@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest
 import requests
 
 # Offscreen before any Qt import — several tests below build real widgets
@@ -45,6 +46,7 @@ def _bare_store():
     store.system_upgradable = {"apt": set(), "snap": set(), "flatpak": set()}
     store._busy = set()
     store._catalog_generation = 0
+    store._background_check_pending = False
     return store
 
 
@@ -731,9 +733,9 @@ def test_update_re_clones_when_the_branch_switch_fails():
         raise RuntimeError("your local changes would be overwritten")
 
     worker._run = failing_run
-    worker._clone = cloned.append
+    worker._clone = lambda ref, preserve_previous=False: cloned.append((ref, preserve_previous))
     worker._switch_branch("beta")
-    assert cloned == ["beta"]
+    assert cloned == [("beta", False)]
 
 
 def test_current_branch_reads_the_checked_out_branch():
@@ -776,11 +778,11 @@ def test_sync_update_switches_branch_when_configured_branch_changed(monkeypatch)
     worker = _bare_worker(branch="dev")
     monkeypatch.setattr(worker, "_current_branch", lambda: "main")
     switched = []
-    monkeypatch.setattr(worker, "_switch_branch", lambda branch: switched.append(branch))
+    monkeypatch.setattr(worker, "_switch_branch", lambda branch, preserve_previous=False: switched.append((branch, preserve_previous)))
     cloned = []
     monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
     worker._sync_update()
-    assert switched == ["dev"]
+    assert switched == [("dev", False)]
     assert cloned == []
 
 
@@ -798,9 +800,9 @@ def test_sync_update_reclones_when_ff_only_pull_fails(monkeypatch):
         raise AssertionError(f"unexpected command: {cmd}")
     monkeypatch.setattr(worker, "_run", _run)
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append((ref, preserve_previous)))
     worker._sync_update()
-    assert cloned == ["main"]
+    assert cloned == [("main", False)]
 
 
 # -- CatalogLoader rate limit handling ---------------------------------------- #
@@ -1020,6 +1022,40 @@ class _FakeGetSession:
         if self._exc:
             raise self._exc
         return self._response
+
+
+@pytest.mark.parametrize("stage", ["metadata", "listing", "entry", "repo_info"])
+@pytest.mark.parametrize("status", [None, 403, 503, 404])
+def test_catalog_fetch_errors_do_not_publish_partial_results(monkeypatch, stage, status):
+    loader = CatalogLoader("jan-tdy", "main", "")
+    repos = [("example", "main", False, "today")] if stage == "metadata" else []
+    monkeypatch.setattr(loader, "_list_repos", lambda: repos)
+    if stage in ("entry", "repo_info"):
+        monkeypatch.setattr(loader, "_list_community_files",
+                            lambda: [{"download_url": "entry.json"}])
+
+    def get(url, **kwargs):
+        if stage == "repo_info" and url == "entry.json":
+            return _FakeFetchResponse(200, payload={
+                "publisher": "other", "repo": "example", "apps": [{"id": "app"}]})
+        if status is None:
+            raise requests.Timeout("offline")
+        return _FakeFetchResponse(status, headers={"X-RateLimit-Remaining": "0"})
+
+    monkeypatch.setattr(loader.session, "get", get)
+    loaded, failed = [], []
+    loader.loaded.connect(loaded.append)
+    loader.failed.connect(failed.append)
+    loader.run()
+
+    if status == 404:
+        assert loaded == [[]]
+        assert not failed
+    else:
+        assert loaded == []
+        assert len(failed) == 1
+        if status == 403:
+            assert "rate limit" in failed[0]
 
 
 def test_fetch_release_returns_none_on_definitive_404():

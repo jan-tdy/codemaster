@@ -23,7 +23,7 @@ from .constants import (
 
 
 class _TransientFetchError(Exception):
-    """A sub-fetch (release/commit/icon) failed with something other than
+    """A catalog fetch failed with something other than
     a definitive 404 ("not present") - a rate limit, 5xx, or network
     error. Distinguishing this from "repo genuinely has none" is what lets
     the caller mark the repo's apps incomplete instead of caching the
@@ -183,17 +183,27 @@ class CatalogLoader(QThread):
             page += 1
         return repos
 
+    def _catalog_get(self, url):
+        """Only a 404 confirms absence. Other failures must not replace the cache."""
+        try:
+            resp = self.session.get(url, headers=self._headers(), timeout=20)
+        except requests.RequestException as exc:
+            raise _TransientFetchError(str(exc)) from exc
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            error = self._rate_limit_error(resp)
+            raise _TransientFetchError(str(error) if error else f"HTTP {resp.status_code}")
+        return resp
+
     def _fetch_repo_info(self, publisher, repo):
         """(default_branch, is_private, pushed_at) for an arbitrary
         publisher/repo, or None if it can't be read (deleted, renamed, or
         private without access) — used for community catalog entries,
         which can point at any GitHub repository."""
         url = f"https://api.github.com/repos/{publisher}/{repo}"
-        try:
-            resp = self.session.get(url, headers=self._headers(), timeout=20)
-        except requests.RequestException:
-            return None
-        if resp.status_code != 200:
+        resp = self._catalog_get(url)
+        if resp is None:
             return None
         data = resp.json()
         return (data.get("default_branch", "main"), bool(data.get("private")),
@@ -207,11 +217,8 @@ class CatalogLoader(QThread):
         for branch in branches:
             raw = (f"https://raw.githubusercontent.com/{publisher}/"
                    f"{repo}/{branch}/{METADATA_FILE}")
-            try:
-                resp = self.session.get(raw, headers=self._headers(), timeout=20)
-            except requests.RequestException:
-                continue
-            if resp.status_code == 200:
+            resp = self._catalog_get(raw)
+            if resp is not None:
                 try:
                     data = resp.json()
                 except ValueError:
@@ -387,16 +394,9 @@ class CatalogLoader(QThread):
         url = (f"https://api.github.com/repos/{COMMUNITY_CATALOG_OWNER}/"
                f"{COMMUNITY_CATALOG_REPO}/contents/{COMMUNITY_CATALOG_DIR}"
                f"?ref={COMMUNITY_CATALOG_BRANCH}")
-        try:
-            resp = self.session.get(url, headers=self._headers(), timeout=20)
-        except requests.RequestException:
+        resp = self._catalog_get(url)
+        if resp is None:
             return []
-        if resp.status_code == 404:
-            return []  # no catalog/ directory (or it's empty) yet
-        try:
-            self._raise_for_status(resp)
-        except Exception:  # noqa: BLE001
-            return []  # best-effort: never fail the whole load over this
         try:
             entries = resp.json()
         except ValueError:
@@ -423,11 +423,8 @@ class CatalogLoader(QThread):
         download_url = file_entry.get("download_url")
         if not download_url:
             return []
-        try:
-            resp = self.session.get(download_url, headers=self._headers(), timeout=20)
-        except requests.RequestException:
-            return []
-        if resp.status_code != 200:
+        resp = self._catalog_get(download_url)
+        if resp is None:
             return []
         try:
             meta = resp.json()
@@ -460,6 +457,8 @@ class CatalogLoader(QThread):
             for future in as_completed(futures):
                 try:
                     out.extend(future.result())
+                except _TransientFetchError:
+                    raise
                 except Exception:  # noqa: BLE001
                     continue
         return out
@@ -510,12 +509,16 @@ class CatalogLoader(QThread):
                         # failures.
                         try:
                             apps.extend(future.result())
+                        except _TransientFetchError:
+                            raise
                         except Exception:  # noqa: BLE001
                             continue
 
             self.status.emit("Scanning community catalog…")
             try:
                 apps.extend(self._scan_community_catalog())
+            except _TransientFetchError:
+                raise
             except Exception:  # noqa: BLE001
                 pass  # best-effort: never fail the whole load over this
 
