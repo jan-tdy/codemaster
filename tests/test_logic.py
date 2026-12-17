@@ -1927,3 +1927,32 @@ def test_changelog_worker_reports_unavailable_for_snap():
     worker.run()
     assert seen[0][0] is False
     assert "Snap" in seen[0][1]
+
+
+def test_flatpak_system_install_uses_system_scope_via_pkexec(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        if cmd[:2] == ["flatpak", "list"]:
+            return "org.gimp.GIMP\tsystem\n"
+        return ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    monkeypatch.setattr(system_packages.shutil, "which", lambda n: f"/usr/bin/{n}")
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    system_packages.FlatpakBackend.update("org.gimp.GIMP")
+    assert calls[1] == ["/usr/bin/pkexec", "flatpak", "uninstall", "--system", "-y", "org.gimp.GIMP"]
+    assert calls[3] == ["/usr/bin/pkexec", "flatpak", "update", "--system", "-y", "org.gimp.GIMP"]
+
+
+def test_flatpak_user_install_keeps_user_scope(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        return "org.gimp.GIMP\tuser\norg.gimp.GIMP\tsystem\n" if cmd[:2] == ["flatpak", "list"] else ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    assert calls[1] == ["flatpak", "uninstall", "--user", "-y", "org.gimp.GIMP"]

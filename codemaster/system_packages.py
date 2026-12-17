@@ -544,12 +544,45 @@ class FlatpakBackend:
         _run(["flatpak", "install", "--user", "-y", "flathub", app_id], timeout=None)
 
     @staticmethod
+    def _installation_of(app_id):
+        """Return "system" if the app is installed system-wide, else "user".
+        ``flatpak list`` shows both installations; ``--user``/``--system``
+        on update/uninstall only look in one, so the scope must match."""
+        try:
+            out = _run(["flatpak", "list", "--app",
+                        "--columns=application,installation"])
+        except RuntimeError:
+            return "user"
+        scopes = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == app_id:
+                scopes.add(parts[1])
+        # Prefer the user install when the app exists in both.
+        if "user" in scopes or not scopes:
+            return "user"
+        return "system"
+
+    @staticmethod
+    def _scoped_cmd(verb, app_id):
+        """Build ``flatpak <verb> --user|--system -y <app_id>``; system scope
+        goes through pkexec, like the apt and snap backends."""
+        if FlatpakBackend._installation_of(app_id) == "system":
+            pkexec = shutil.which("pkexec")
+            if not pkexec:
+                raise RuntimeError(
+                    f"pkexec is required to {verb} system-wide Flatpak apps "
+                    "(no polkit agent found).")
+            return [pkexec, "flatpak", verb, "--system", "-y", app_id]
+        return ["flatpak", verb, "--user", "-y", app_id]
+
+    @staticmethod
     def update(app_id):
-        _run(["flatpak", "update", "--user", "-y", app_id], timeout=None)
+        _run(FlatpakBackend._scoped_cmd("update", app_id), timeout=None)
 
     @staticmethod
     def remove(app_id):
-        _run(["flatpak", "uninstall", "--user", "-y", app_id], timeout=None)
+        _run(FlatpakBackend._scoped_cmd("uninstall", app_id), timeout=None)
 
     @staticmethod
     def launch(app_id):
