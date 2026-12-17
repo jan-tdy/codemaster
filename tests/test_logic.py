@@ -263,6 +263,7 @@ class _NoopRefreshBtn:
 
 def _store_for_catalog_callbacks(monkeypatch):
     store = _bare_store()
+    store._background_check_pending = False
     store.refresh_btn = _NoopRefreshBtn()
     monkeypatch.setattr(store, "refresh_views", lambda: None)
     monkeypatch.setattr(store, "_toast", lambda _msg: None)
@@ -731,7 +732,7 @@ def test_update_re_clones_when_the_branch_switch_fails():
         raise RuntimeError("your local changes would be overwritten")
 
     worker._run = failing_run
-    worker._clone = cloned.append
+    worker._clone = lambda ref, preserve_previous=False: cloned.append(ref)
     worker._switch_branch("beta")
     assert cloned == ["beta"]
 
@@ -776,9 +777,9 @@ def test_sync_update_switches_branch_when_configured_branch_changed(monkeypatch)
     worker = _bare_worker(branch="dev")
     monkeypatch.setattr(worker, "_current_branch", lambda: "main")
     switched = []
-    monkeypatch.setattr(worker, "_switch_branch", lambda branch: switched.append(branch))
+    monkeypatch.setattr(worker, "_switch_branch", lambda branch, preserve_previous=False: switched.append(branch))
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
     assert switched == ["dev"]
     assert cloned == []
@@ -798,7 +799,7 @@ def test_sync_update_reclones_when_ff_only_pull_fails(monkeypatch):
         raise AssertionError(f"unexpected command: {cmd}")
     monkeypatch.setattr(worker, "_run", _run)
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
     assert cloned == ["main"]
 
@@ -1927,3 +1928,32 @@ def test_changelog_worker_reports_unavailable_for_snap():
     worker.run()
     assert seen[0][0] is False
     assert "Snap" in seen[0][1]
+
+
+def test_flatpak_system_install_uses_system_scope_via_pkexec(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        if cmd[:2] == ["flatpak", "list"]:
+            return "org.gimp.GIMP\tsystem\n"
+        return ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    monkeypatch.setattr(system_packages.shutil, "which", lambda n: f"/usr/bin/{n}")
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    system_packages.FlatpakBackend.update("org.gimp.GIMP")
+    assert calls[1] == ["/usr/bin/pkexec", "flatpak", "uninstall", "--system", "-y", "org.gimp.GIMP"]
+    assert calls[3] == ["/usr/bin/pkexec", "flatpak", "update", "--system", "-y", "org.gimp.GIMP"]
+
+
+def test_flatpak_user_install_keeps_user_scope(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        return "org.gimp.GIMP\tuser\norg.gimp.GIMP\tsystem\n" if cmd[:2] == ["flatpak", "list"] else ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    assert calls[1] == ["flatpak", "uninstall", "--user", "-y", "org.gimp.GIMP"]
