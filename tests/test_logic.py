@@ -263,6 +263,7 @@ class _NoopRefreshBtn:
 
 def _store_for_catalog_callbacks(monkeypatch):
     store = _bare_store()
+    store._background_check_pending = False
     store.refresh_btn = _NoopRefreshBtn()
     monkeypatch.setattr(store, "refresh_views", lambda: None)
     monkeypatch.setattr(store, "_toast", lambda _msg: None)
@@ -731,7 +732,7 @@ def test_update_re_clones_when_the_branch_switch_fails():
         raise RuntimeError("your local changes would be overwritten")
 
     worker._run = failing_run
-    worker._clone = cloned.append
+    worker._clone = lambda ref, preserve_previous=False: cloned.append(ref)
     worker._switch_branch("beta")
     assert cloned == ["beta"]
 
@@ -776,9 +777,9 @@ def test_sync_update_switches_branch_when_configured_branch_changed(monkeypatch)
     worker = _bare_worker(branch="dev")
     monkeypatch.setattr(worker, "_current_branch", lambda: "main")
     switched = []
-    monkeypatch.setattr(worker, "_switch_branch", lambda branch: switched.append(branch))
+    monkeypatch.setattr(worker, "_switch_branch", lambda branch, preserve_previous=False: switched.append(branch))
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
     assert switched == ["dev"]
     assert cloned == []
@@ -798,7 +799,7 @@ def test_sync_update_reclones_when_ff_only_pull_fails(monkeypatch):
         raise AssertionError(f"unexpected command: {cmd}")
     monkeypatch.setattr(worker, "_run", _run)
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
     assert cloned == ["main"]
 
