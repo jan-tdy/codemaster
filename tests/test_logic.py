@@ -1957,3 +1957,80 @@ def test_flatpak_user_install_keeps_user_scope(monkeypatch):
     monkeypatch.setattr(system_packages, "_run", fake_run)
     system_packages.FlatpakBackend.remove("org.gimp.GIMP")
     assert calls[1] == ["flatpak", "uninstall", "--user", "-y", "org.gimp.GIMP"]
+
+
+# -- uninstall removes the rollback backup ---------------------------------- #
+def _uninstall_store(monkeypatch, apps_dir, installed):
+    import codemaster.main_window as mw
+    store = _bare_store()
+    store.config = {"username": "jan-tdy"}
+    store.installed = installed
+    monkeypatch.setattr(mw, "APPS_DIR", apps_dir)
+    monkeypatch.setattr(mw, "save_installed", lambda data: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.Yes)
+    monkeypatch.setattr(store, "is_busy", lambda app: False)
+    monkeypatch.setattr(store, "has_launcher", lambda app: False)
+    monkeypatch.setattr(store, "refresh_views", lambda: None)
+    monkeypatch.setattr(store, "_toast", lambda msg: None)
+    return store
+
+
+def test_uninstall_app_removes_old_backup_clone(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    old = apps / "jan-tdy" / "repo-old"
+    other_old = apps / "jan-tdy" / "other-old"
+    for d in (root, old, other_old):
+        (d / ".git").mkdir(parents=True)
+    key = "jan-tdy/repo/app"
+    app = {"key": key, "name": "App", "backend": "git"}
+    store = _uninstall_store(monkeypatch, apps, {key: {
+        "repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}})
+
+    store.uninstall_app(app)
+
+    assert not root.exists()
+    assert not old.exists()
+    assert other_old.exists()  # unrelated backups stay untouched
+
+
+def test_uninstall_app_removes_symlinked_old_backup_without_following(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    (root / ".git").mkdir(parents=True)
+    target = tmp_path / "precious"
+    target.mkdir()
+    (target / "f").write_text("x")
+    (apps / "jan-tdy" / "repo-old").symlink_to(target)
+    key = "jan-tdy/repo/app"
+    store = _uninstall_store(monkeypatch, apps, {key: {
+        "repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}})
+
+    store.uninstall_app({"key": key, "name": "App", "backend": "git"})
+
+    assert not (apps / "jan-tdy" / "repo-old").is_symlink()
+    assert (target / "f").exists()
+
+
+def test_uninstall_app_keeps_old_backup_while_repo_still_used(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    old = apps / "jan-tdy" / "repo-old"
+    for d in (root, old):
+        (d / ".git").mkdir(parents=True)
+    rec = {"repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}
+    store = _uninstall_store(monkeypatch, apps, {
+        "jan-tdy/repo/a": dict(rec), "jan-tdy/repo/b": dict(rec)})
+
+    store.uninstall_app({"key": "jan-tdy/repo/a", "name": "A", "backend": "git"})
+
+    assert root.exists() and old.exists()
+
+
+def test_remove_old_backup_ignores_paths_outside_apps_dir(monkeypatch, tmp_path):
+    import codemaster.main_window as mw
+    monkeypatch.setattr(mw, "APPS_DIR", tmp_path / "apps")
+    outside = tmp_path / "elsewhere" / "repo"
+    (tmp_path / "elsewhere" / "repo-old").mkdir(parents=True)
+    CodeMaster._remove_old_backup(outside)
+    assert (tmp_path / "elsewhere" / "repo-old").exists()
