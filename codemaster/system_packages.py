@@ -260,10 +260,7 @@ class AptBackend:
 
     @staticmethod
     def search(query):
-        try:
-            out = _run(["apt-cache", "search", query])
-        except RuntimeError:
-            return []
+        out = _run(["apt-cache", "search", query])
         results = []
         for line in out.splitlines():
             if " - " not in line:
@@ -301,7 +298,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to install apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "install", "-y", pkg])
+        _run([pkexec, "apt-get", "install", "-y", pkg], timeout=None)
 
     @staticmethod
     def update(pkg):
@@ -309,7 +306,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to update apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "install", "-y", "--only-upgrade", pkg])
+        _run([pkexec, "apt-get", "install", "-y", "--only-upgrade", pkg], timeout=None)
 
     @staticmethod
     def remove(pkg):
@@ -317,7 +314,7 @@ class AptBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to remove apt packages "
                                "(no polkit agent found).")
-        _run([pkexec, "apt-get", "remove", "-y", pkg])
+        _run([pkexec, "apt-get", "remove", "-y", pkg], timeout=None)
 
     @staticmethod
     def launch(pkg):
@@ -392,10 +389,7 @@ class SnapBackend:
 
     @staticmethod
     def search(query):
-        try:
-            out = _run(["snap", "find", query])
-        except RuntimeError:
-            return []
+        out = _run(["snap", "find", query])
         results = []
         for row in _parse_table(out):
             if not row.get("Name"):
@@ -427,7 +421,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to install snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "install", name])
+        _run([pkexec, "snap", "install", name], timeout=None)
 
     @staticmethod
     def update(name):
@@ -435,7 +429,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to refresh snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "refresh", name])
+        _run([pkexec, "snap", "refresh", name], timeout=None)
 
     @staticmethod
     def remove(name):
@@ -443,7 +437,7 @@ class SnapBackend:
         if not pkexec:
             raise RuntimeError("pkexec is required to remove snaps "
                                "(no polkit agent found).")
-        _run([pkexec, "snap", "remove", name])
+        _run([pkexec, "snap", "remove", name], timeout=None)
 
     @staticmethod
     def launch(name):
@@ -474,11 +468,8 @@ class FlatpakBackend:
         """Add the Flathub remote (per-user, no root) if it isn't already
         configured — without it, search/install have nothing to look in.
         ``--if-not-exists`` makes this safe to call every time."""
-        try:
-            _run(["flatpak", "remote-add", "--user", "--if-not-exists",
-                  "flathub", FLATHUB_REMOTE_URL])
-        except RuntimeError:
-            pass  # best-effort: search/install will just come back empty
+        _run(["flatpak", "remote-add", "--user", "--if-not-exists",
+              "flathub", FLATHUB_REMOTE_URL])
 
     EXPORT_DESKTOP_DIRS = [
         Path.home() / ".local/share/flatpak/exports/share/applications",
@@ -522,10 +513,7 @@ class FlatpakBackend:
     @staticmethod
     def search(query):
         FlatpakBackend.ensure_flathub_remote()
-        try:
-            out = _run(["flatpak", "search", query])
-        except RuntimeError:
-            return []
+        out = _run(["flatpak", "search", query])
         results = []
         for row in _parse_table(out):
             app_id = row.get("Application ID", "")
@@ -553,15 +541,48 @@ class FlatpakBackend:
     @staticmethod
     def install(app_id):
         FlatpakBackend.ensure_flathub_remote()
-        _run(["flatpak", "install", "--user", "-y", "flathub", app_id])
+        _run(["flatpak", "install", "--user", "-y", "flathub", app_id], timeout=None)
+
+    @staticmethod
+    def _installation_of(app_id):
+        """Return "system" if the app is installed system-wide, else "user".
+        ``flatpak list`` shows both installations; ``--user``/``--system``
+        on update/uninstall only look in one, so the scope must match."""
+        try:
+            out = _run(["flatpak", "list", "--app",
+                        "--columns=application,installation"])
+        except RuntimeError:
+            return "user"
+        scopes = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == app_id:
+                scopes.add(parts[1])
+        # Prefer the user install when the app exists in both.
+        if "user" in scopes or not scopes:
+            return "user"
+        return "system"
+
+    @staticmethod
+    def _scoped_cmd(verb, app_id):
+        """Build ``flatpak <verb> --user|--system -y <app_id>``; system scope
+        goes through pkexec, like the apt and snap backends."""
+        if FlatpakBackend._installation_of(app_id) == "system":
+            pkexec = shutil.which("pkexec")
+            if not pkexec:
+                raise RuntimeError(
+                    f"pkexec is required to {verb} system-wide Flatpak apps "
+                    "(no polkit agent found).")
+            return [pkexec, "flatpak", verb, "--system", "-y", app_id]
+        return ["flatpak", verb, "--user", "-y", app_id]
 
     @staticmethod
     def update(app_id):
-        _run(["flatpak", "update", "--user", "-y", app_id])
+        _run(FlatpakBackend._scoped_cmd("update", app_id), timeout=None)
 
     @staticmethod
     def remove(app_id):
-        _run(["flatpak", "uninstall", "--user", "-y", app_id])
+        _run(FlatpakBackend._scoped_cmd("uninstall", app_id), timeout=None)
 
     @staticmethod
     def launch(app_id):

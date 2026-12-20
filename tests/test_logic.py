@@ -265,6 +265,7 @@ class _NoopRefreshBtn:
 
 def _store_for_catalog_callbacks(monkeypatch):
     store = _bare_store()
+    store._background_check_pending = False
     store.refresh_btn = _NoopRefreshBtn()
     monkeypatch.setattr(store, "refresh_views", lambda: None)
     monkeypatch.setattr(store, "_toast", lambda _msg: None)
@@ -733,9 +734,9 @@ def test_update_re_clones_when_the_branch_switch_fails():
         raise RuntimeError("your local changes would be overwritten")
 
     worker._run = failing_run
-    worker._clone = lambda ref, preserve_previous=False: cloned.append((ref, preserve_previous))
+    worker._clone = lambda ref, preserve_previous=False: cloned.append(ref)
     worker._switch_branch("beta")
-    assert cloned == [("beta", False)]
+    assert cloned == ["beta"]
 
 
 def test_current_branch_reads_the_checked_out_branch():
@@ -778,11 +779,11 @@ def test_sync_update_switches_branch_when_configured_branch_changed(monkeypatch)
     worker = _bare_worker(branch="dev")
     monkeypatch.setattr(worker, "_current_branch", lambda: "main")
     switched = []
-    monkeypatch.setattr(worker, "_switch_branch", lambda branch, preserve_previous=False: switched.append((branch, preserve_previous)))
+    monkeypatch.setattr(worker, "_switch_branch", lambda branch, preserve_previous=False: switched.append(branch))
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref: cloned.append(ref))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
-    assert switched == [("dev", False)]
+    assert switched == ["dev"]
     assert cloned == []
 
 
@@ -800,9 +801,9 @@ def test_sync_update_reclones_when_ff_only_pull_fails(monkeypatch):
         raise AssertionError(f"unexpected command: {cmd}")
     monkeypatch.setattr(worker, "_run", _run)
     cloned = []
-    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append((ref, preserve_previous)))
+    monkeypatch.setattr(worker, "_clone", lambda ref, preserve_previous=False: cloned.append(ref))
     worker._sync_update()
-    assert cloned == [("main", False)]
+    assert cloned == ["main"]
 
 
 # -- CatalogLoader rate limit handling ---------------------------------------- #
@@ -1963,3 +1964,109 @@ def test_changelog_worker_reports_unavailable_for_snap():
     worker.run()
     assert seen[0][0] is False
     assert "Snap" in seen[0][1]
+
+
+def test_flatpak_system_install_uses_system_scope_via_pkexec(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        if cmd[:2] == ["flatpak", "list"]:
+            return "org.gimp.GIMP\tsystem\n"
+        return ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    monkeypatch.setattr(system_packages.shutil, "which", lambda n: f"/usr/bin/{n}")
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    system_packages.FlatpakBackend.update("org.gimp.GIMP")
+    assert calls[1] == ["/usr/bin/pkexec", "flatpak", "uninstall", "--system", "-y", "org.gimp.GIMP"]
+    assert calls[3] == ["/usr/bin/pkexec", "flatpak", "update", "--system", "-y", "org.gimp.GIMP"]
+
+
+def test_flatpak_user_install_keeps_user_scope(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=120):
+        calls.append(cmd)
+        return "org.gimp.GIMP\tuser\norg.gimp.GIMP\tsystem\n" if cmd[:2] == ["flatpak", "list"] else ""
+
+    monkeypatch.setattr(system_packages, "_run", fake_run)
+    system_packages.FlatpakBackend.remove("org.gimp.GIMP")
+    assert calls[1] == ["flatpak", "uninstall", "--user", "-y", "org.gimp.GIMP"]
+
+
+# -- uninstall removes the rollback backup ---------------------------------- #
+def _uninstall_store(monkeypatch, apps_dir, installed):
+    import codemaster.main_window as mw
+    store = _bare_store()
+    store.config = {"username": "jan-tdy"}
+    store.installed = installed
+    monkeypatch.setattr(mw, "APPS_DIR", apps_dir)
+    monkeypatch.setattr(mw, "save_installed", lambda data: None)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.Yes)
+    monkeypatch.setattr(store, "is_busy", lambda app: False)
+    monkeypatch.setattr(store, "has_launcher", lambda app: False)
+    monkeypatch.setattr(store, "refresh_views", lambda: None)
+    monkeypatch.setattr(store, "_toast", lambda msg: None)
+    return store
+
+
+def test_uninstall_app_removes_old_backup_clone(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    old = apps / "jan-tdy" / "repo-old"
+    other_old = apps / "jan-tdy" / "other-old"
+    for d in (root, old, other_old):
+        (d / ".git").mkdir(parents=True)
+    key = "jan-tdy/repo/app"
+    app = {"key": key, "name": "App", "backend": "git"}
+    store = _uninstall_store(monkeypatch, apps, {key: {
+        "repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}})
+
+    store.uninstall_app(app)
+
+    assert not root.exists()
+    assert not old.exists()
+    assert other_old.exists()  # unrelated backups stay untouched
+
+
+def test_uninstall_app_removes_symlinked_old_backup_without_following(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    (root / ".git").mkdir(parents=True)
+    target = tmp_path / "precious"
+    target.mkdir()
+    (target / "f").write_text("x")
+    (apps / "jan-tdy" / "repo-old").symlink_to(target)
+    key = "jan-tdy/repo/app"
+    store = _uninstall_store(monkeypatch, apps, {key: {
+        "repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}})
+
+    store.uninstall_app({"key": key, "name": "App", "backend": "git"})
+
+    assert not (apps / "jan-tdy" / "repo-old").is_symlink()
+    assert (target / "f").exists()
+
+
+def test_uninstall_app_keeps_old_backup_while_repo_still_used(monkeypatch, tmp_path):
+    apps = tmp_path / "apps"
+    root = apps / "jan-tdy" / "repo"
+    old = apps / "jan-tdy" / "repo-old"
+    for d in (root, old):
+        (d / ".git").mkdir(parents=True)
+    rec = {"repo": "repo", "publisher": "jan-tdy", "repo_root": str(root)}
+    store = _uninstall_store(monkeypatch, apps, {
+        "jan-tdy/repo/a": dict(rec), "jan-tdy/repo/b": dict(rec)})
+
+    store.uninstall_app({"key": "jan-tdy/repo/a", "name": "A", "backend": "git"})
+
+    assert root.exists() and old.exists()
+
+
+def test_remove_old_backup_ignores_paths_outside_apps_dir(monkeypatch, tmp_path):
+    import codemaster.main_window as mw
+    monkeypatch.setattr(mw, "APPS_DIR", tmp_path / "apps")
+    outside = tmp_path / "elsewhere" / "repo"
+    (tmp_path / "elsewhere" / "repo-old").mkdir(parents=True)
+    CodeMaster._remove_old_backup(outside)
+    assert (tmp_path / "elsewhere" / "repo-old").exists()

@@ -1219,8 +1219,31 @@ class CodeMaster(QMainWindow):
             if not still_used and repo_root.exists() and APPS_DIR in \
                     repo_root.parents:
                 shutil.rmtree(repo_root, ignore_errors=True)
+                # Also drop the rollback backup (<repo>-old) that updates
+                # leave next to the clone, so it can't linger or be reused
+                # by a later reinstall.
+                self._remove_old_backup(repo_root)
         self.refresh_views()
         self._toast(f"Removed {app['name']}")
+
+    @staticmethod
+    def _remove_old_backup(repo_root):
+        """Delete the `<repo>-old` rollback backup matching repo_root.
+
+        Only the sibling named exactly `<repo_root.name>-old` is touched, and
+        only when it lives under APPS_DIR. It may be a directory or a symlink
+        (GitWorker._clone handles both), so a symlink is unlinked rather than
+        followed.
+        """
+        backup = Path(repo_root).with_name(f"{Path(repo_root).name}-old")
+        if APPS_DIR not in backup.parents:
+            return
+        if backup.is_symlink():
+            backup.unlink(missing_ok=True)
+        elif backup.is_dir():
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            backup.unlink(missing_ok=True)
 
     def open_homepage(self, app):
         url = app.get("homepage")
