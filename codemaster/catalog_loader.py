@@ -185,21 +185,36 @@ class CatalogLoader(QThread):
 
     def _fetch_repo_info(self, publisher, repo):
         """(default_branch, is_private, pushed_at) for an arbitrary
-        publisher/repo, or None if it can't be read (deleted, renamed, or
-        private without access) — used for community catalog entries,
-        which can point at any GitHub repository."""
+        publisher/repo, or None if it definitively can't be read (404:
+        deleted, renamed, or private without access) — used for community
+        catalog entries, which can point at any GitHub repository. Raises
+        ``_TransientFetchError`` on a rate limit, 5xx, or network error so
+        the caller doesn't treat that as "repo is gone" (issue #60)."""
         url = f"https://api.github.com/repos/{publisher}/{repo}"
         try:
             resp = self.session.get(url, headers=self._headers(), timeout=20)
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            raise _TransientFetchError(str(exc)) from exc
+        if resp.status_code == 404:
             return None
         if resp.status_code != 200:
-            return None
-        data = resp.json()
+            self._report_rate_limit(resp)
+            raise _TransientFetchError(f"HTTP {resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise _TransientFetchError("invalid JSON") from exc
         return (data.get("default_branch", "main"), bool(data.get("private")),
                 data.get("pushed_at", ""))
 
     def _fetch_metadata(self, publisher, repo, default_branch):
+        """``(metadata, branch)``, or ``(None, None)`` if the repo
+        definitively has no usable metadata file (404 on every branch, or
+        malformed JSON). Raises ``_TransientFetchError`` if any branch
+        failed with a network error, rate limit or 5xx and none of them
+        produced a document, so the caller doesn't treat that as "no
+        metadata" (issue #60)."""
+        transient = None
         branches = []
         for b in (self.branch, default_branch):
             if b and b not in branches:
@@ -209,7 +224,12 @@ class CatalogLoader(QThread):
                    f"{repo}/{branch}/{METADATA_FILE}")
             try:
                 resp = self.session.get(raw, headers=self._headers(), timeout=20)
-            except requests.RequestException:
+            except requests.RequestException as exc:
+                transient = _TransientFetchError(str(exc))
+                continue
+            if resp.status_code != 200 and resp.status_code != 404:
+                self._report_rate_limit(resp)
+                transient = _TransientFetchError(f"HTTP {resp.status_code}")
                 continue
             if resp.status_code == 200:
                 try:
@@ -223,6 +243,8 @@ class CatalogLoader(QThread):
                 if not isinstance(data, dict):
                     return None, None
                 return data, branch
+        if transient:
+            raise transient
         return None, None
 
     def _fetch_release(self, publisher, repo):
@@ -376,7 +398,13 @@ class CatalogLoader(QThread):
         """Fetch metadata/release/commit/icon for one repo. Called from a
         worker thread (see ``run``); returns the app dicts it publishes,
         or an empty list if it has no ``codemaster-metadata.json``."""
-        meta, branch = self._fetch_metadata(self.username, repo, default_branch)
+        try:
+            meta, branch = self._fetch_metadata(self.username, repo, default_branch)
+        except _TransientFetchError:
+            # Keep whatever we knew about this repo rather than dropping
+            # its apps from the catalog (issue #60). Cached apps keep
+            # their old repo_pushed_at, so the next scan retries anyway.
+            return list(self._cache_by_repo.get(repo, []))
         if not meta:
             return []
         return self._apps_from_metadata(meta, self.username, repo, branch,
@@ -384,19 +412,21 @@ class CatalogLoader(QThread):
 
     # -- community catalog (catalog/*.json in this project's own repo) - #
     def _list_community_files(self):
+        """Catalog entry files, or [] if there is definitively no catalog
+        (404 / unexpected shape). Raises ``_TransientFetchError`` on a
+        network error, rate limit or 5xx (issue #60)."""
         url = (f"https://api.github.com/repos/{COMMUNITY_CATALOG_OWNER}/"
                f"{COMMUNITY_CATALOG_REPO}/contents/{COMMUNITY_CATALOG_DIR}"
                f"?ref={COMMUNITY_CATALOG_BRANCH}")
         try:
             resp = self.session.get(url, headers=self._headers(), timeout=20)
-        except requests.RequestException:
-            return []
+        except requests.RequestException as exc:
+            raise _TransientFetchError(str(exc)) from exc
         if resp.status_code == 404:
             return []  # no catalog/ directory (or it's empty) yet
-        try:
-            self._raise_for_status(resp)
-        except Exception:  # noqa: BLE001
-            return []  # best-effort: never fail the whole load over this
+        if resp.status_code != 200:
+            self._report_rate_limit(resp)
+            raise _TransientFetchError(f"HTTP {resp.status_code}")
         try:
             entries = resp.json()
         except ValueError:
@@ -414,6 +444,13 @@ class CatalogLoader(QThread):
             return None
         return entry["apps"]
 
+    def _community_stale_apps(self, path):
+        """Apps cached for a catalog entry regardless of staleness, used
+        only when a fetch fails transiently. A copy, so callers can't
+        mutate the cache."""
+        entry = self._community_cache.get(path)
+        return list(entry["apps"]) if entry else []
+
     def _scan_community_entry(self, file_entry):
         """One ``catalog/<name>.json`` submission -> the app dicts it
         describes, or an empty list if it's malformed or its target repo
@@ -423,11 +460,17 @@ class CatalogLoader(QThread):
         download_url = file_entry.get("download_url")
         if not download_url:
             return []
+        # On a transient failure fall back to the apps this entry
+        # produced last time instead of dropping them (issue #60).
+        stale = self._community_stale_apps(path)
         try:
             resp = self.session.get(download_url, headers=self._headers(), timeout=20)
         except requests.RequestException:
-            return []
+            return stale
         if resp.status_code != 200:
+            if resp.status_code != 404:
+                self._report_rate_limit(resp)
+                return stale
             return []
         try:
             meta = resp.json()
@@ -437,7 +480,10 @@ class CatalogLoader(QThread):
         repo = meta.get("repo")
         if not publisher or not repo or not meta.get("apps"):
             return []
-        info = self._fetch_repo_info(publisher, repo)
+        try:
+            info = self._fetch_repo_info(publisher, repo)
+        except _TransientFetchError:
+            return stale
         if not info:
             return []
         default_branch, is_private, pushed_at = info
@@ -450,7 +496,16 @@ class CatalogLoader(QThread):
             catalog_source="community", catalog_file=path, catalog_file_sha=sha)
 
     def _scan_community_catalog(self):
-        files = self._list_community_files()
+        try:
+            files = self._list_community_files()
+        except _TransientFetchError:
+            # Can't tell which entries exist right now: keep every
+            # community app from the last good scan rather than shrinking
+            # the catalog (issue #60).
+            self.status.emit("Couldn't load the community catalog; "
+                             "keeping cached community apps.")
+            return [a for e in self._community_cache.values()
+                    for a in e["apps"]]
         if not files:
             return []
         out = []
