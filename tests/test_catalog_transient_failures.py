@@ -1,5 +1,6 @@
 """Issue #60: transient failures while loading the community catalog or a
 repo's metadata must not silently drop apps from the catalog."""
+import os
 import sys
 from pathlib import Path
 
@@ -8,7 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 import requests
 
-from codemaster.catalog_loader import CatalogLoader, _TransientFetchError
+# Same headless setup as test_logic.py so Qt is initialised consistently
+# whichever test module is collected first.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt5.QtWidgets import QApplication  # noqa: E402
+
+_app = QApplication.instance() or QApplication([])
+
+from codemaster.catalog_loader import CatalogLoader, _TransientFetchError  # noqa: E402
 
 
 class _Resp:
