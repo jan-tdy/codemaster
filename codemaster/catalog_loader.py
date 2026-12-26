@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from .validation import is_valid_publisher_repo
 from .constants import (
     COMMUNITY_CATALOG_BRANCH, COMMUNITY_CATALOG_DIR, COMMUNITY_CATALOG_OWNER,
     COMMUNITY_CATALOG_REPO, METADATA_FILE,
@@ -309,6 +310,8 @@ class CatalogLoader(QThread):
         describes, enriched with icon/release/commit data. Shared by the
         primary scan and the community catalog, which differ only in
         *where* ``meta`` came from."""
+        if not is_valid_publisher_repo(publisher, repo):
+            return []
         # A malformed document may have no "apps" list at all, or one that
         # holds things other than app objects (e.g. strings or numbers) -
         # neither should crash the scan (see issue #30), so non-dict
@@ -478,7 +481,7 @@ class CatalogLoader(QThread):
             return []
         publisher = meta.get("publisher")
         repo = meta.get("repo")
-        if not publisher or not repo or not meta.get("apps"):
+        if not is_valid_publisher_repo(publisher, repo) or not meta.get("apps"):
             return []
         try:
             info = self._fetch_repo_info(publisher, repo)
