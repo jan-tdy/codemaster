@@ -25,6 +25,7 @@ from .constants import (
 )
 from .desktop_entry import desktop_entry_value, desktop_exec_line
 from .git_worker import GitWorker
+from .validation import is_inside, safe_repo_root
 from .icons import pixmap_from_bytes, placeholder_pixmap
 from .persistence import (
     load_config, load_installed, load_catalog_cache, migrate_installed_keys,
@@ -670,7 +671,10 @@ class CodeMaster(QMainWindow):
         if rec and rec.get("repo_root"):
             return Path(rec["repo_root"])
         publisher = app.get("publisher", self.config["username"])
-        return APPS_DIR / publisher / app.get("repo", "")
+        # An invalid name maps to a path that can never be created or
+        # deleted (callers re-check containment before touching disk).
+        return (safe_repo_root(APPS_DIR, publisher, app.get("repo", ""))
+                or APPS_DIR / "_invalid_")
 
     def is_busy(self, app):
         """Whether a GitWorker is currently cloning/pulling/installing deps
@@ -698,7 +702,13 @@ class CodeMaster(QMainWindow):
         if not self._confirm_third_party(app):
             return
         publisher = app.get("publisher", self.config["username"])
-        repo_root = APPS_DIR / publisher / app["repo"]
+        repo_root = safe_repo_root(APPS_DIR, publisher, app.get("repo"))
+        if repo_root is None:
+            QMessageBox.warning(
+                self, "Install failed",
+                f"Refusing to install {app.get('name', 'this app')}: "
+                "its publisher/repo is not a valid GitHub name.")
+            return
         busy_key = str(repo_root)
         if busy_key in self._busy:
             self._toast(f"{app['name']} already has an operation in progress")
@@ -1215,9 +1225,10 @@ class CodeMaster(QMainWindow):
             still_used = any(r.get("repo") == repo and
                              r.get("publisher", self.config["username"]) == publisher
                              for r in self.installed.values())
-            repo_root = Path(rec.get("repo_root", APPS_DIR / publisher / repo))
-            if not still_used and repo_root.exists() and APPS_DIR in \
-                    repo_root.parents:
+            repo_root = Path(rec.get("repo_root") or
+                             APPS_DIR / str(publisher) / str(repo))
+            if not still_used and repo_root.exists() and \
+                    is_inside(APPS_DIR, repo_root):
                 shutil.rmtree(repo_root, ignore_errors=True)
                 # Also drop the rollback backup (<repo>-old) that updates
                 # leave next to the clone, so it can't linger or be reused
@@ -1236,7 +1247,9 @@ class CodeMaster(QMainWindow):
         followed.
         """
         backup = Path(repo_root).with_name(f"{Path(repo_root).name}-old")
-        if APPS_DIR not in backup.parents:
+        # Resolve only the parent: the backup itself may be a symlink that
+        # must be unlinked, not followed.
+        if not is_inside(APPS_DIR, backup.parent.resolve() / backup.name):
             return
         if backup.is_symlink():
             backup.unlink(missing_ok=True)

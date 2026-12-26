@@ -12,6 +12,7 @@ from pathlib import Path
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from .constants import GIT_TIMEOUT_SECONDS
+from .validation import is_valid_publisher_repo
 
 
 def _requirement_name(requirement):
@@ -125,6 +126,10 @@ class GitWorker(QThread):
 
     def _clone(self, ref, preserve_previous=False):
         """Fresh shallow clone of the repo at a branch or tag."""
+        if not is_valid_publisher_repo(self.username, self.repo):
+            raise RuntimeError(
+                f"Refusing to clone: invalid publisher/repo "
+                f"{self.username!r}/{self.repo!r}")
         url = f"https://github.com/{self.username}/{self.repo}.git"
         self.repo_root.parent.mkdir(parents=True, exist_ok=True)
         clone_root = Path(tempfile.mkdtemp(
