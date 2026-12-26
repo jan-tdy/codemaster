@@ -1247,9 +1247,9 @@ class CodeMaster(QMainWindow):
         followed.
         """
         backup = Path(repo_root).with_name(f"{Path(repo_root).name}-old")
-        # Resolve only the parent: the backup itself may be a symlink that
-        # must be unlinked, not followed.
-        if not is_inside(APPS_DIR, backup.parent.resolve() / backup.name):
+        # The backup itself may be a symlink that must be unlinked, not
+        # followed, so only its parent directory is resolved.
+        if not is_inside(APPS_DIR, backup, follow_final=False):
             return
         if backup.is_symlink():
             backup.unlink(missing_ok=True)

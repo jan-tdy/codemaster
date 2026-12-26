@@ -42,10 +42,19 @@ def safe_repo_root(base_dir, publisher, repo):
     return base / publisher / repo
 
 
-def is_inside(base_dir, path):
+def is_inside(base_dir, path, follow_final=True):
     """Whether ``path`` resolves to somewhere strictly inside ``base_dir``
-    (symlinks and ``..`` segments are resolved, unlike a lexical check)."""
+    (symlinks and ``..`` segments are resolved, unlike a lexical check).
+
+    With ``follow_final=False`` the last path component is not resolved, so
+    a symlink that itself lives inside ``base_dir`` counts as inside even if
+    it points elsewhere (for code that unlinks the link rather than
+    following it)."""
     try:
-        return Path(base_dir).resolve() in Path(path).resolve().parents
+        path = Path(path)
+        if not follow_final:
+            path = path.parent.resolve() / path.name
+        return Path(base_dir).resolve() in path.resolve().parents \
+            if follow_final else Path(base_dir).resolve() in path.parents
     except (OSError, RuntimeError):
         return False

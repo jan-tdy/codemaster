@@ -109,3 +109,16 @@ def test_git_worker_refuses_unsafe_clone(tmp_path):
     with pytest.raises(RuntimeError, match="invalid publisher/repo"):
         worker._clone("main")
     assert not (tmp_path / "x").exists()
+
+
+def test_is_inside_does_not_follow_final_symlink_when_asked(tmp_path):
+    base = tmp_path / "apps"
+    (base / "p").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = base / "p" / "repo-old"
+    link.symlink_to(outside)
+    assert not is_inside(base, link)
+    assert is_inside(base, link, follow_final=False)
+    assert not is_inside(base, base / "p" / ".." / ".." / "x",
+                         follow_final=False)
